@@ -61,46 +61,105 @@ function plazo(r) {
   return 'en ' + d + ' días';
 }
 
-const CUENTA = String((typeof args !== 'undefined' && args.widgetParameter) || 'activa').trim();
+const CUENTA = String((typeof args !== 'undefined' && args.widgetParameter) || '').trim() || 'activa';
 
-const VERSION = 'v5.2';   // si el widget muestra otra, pegaste un archivo distinto
+const VERSION = 'v5.2 · respaldo';   // si el widget muestra otra, pegaste un archivo distinto
 
-/** Revisa que las dos líneas del inicio estén llenas; si no, dice cuál falta. */
 function revisarDatos() {
-  if (API.indexOf('http') !== 0) return 'Falta pegar la dirección de la API (línea 9 del script, termina en /exec).';
-  if (!CLAVE || CLAVE.indexOf('PEGA_AQUI') === 0) return 'Falta pegar la clave (línea 10 del script).';
+  if (!/^https:\/\/script\.google\.com\/[^?#\s]+\/exec$/.test(API)) return 'Revisa la dirección de la API. Debe terminar en /exec.';
+  if (!CLAVE.trim() || CLAVE.startsWith('PEGA_AQUI')) return 'Falta pegar la clave del menú Caudal de la hoja.';
   return '';
 }
 
-/** Explica en español por qué no cargó (en vez de un "no se pudo cargar" mudo). */
 function motivo(e) {
-  const m = String((e && e.message) || e || '');
-  if (/JSON|parse|unexpected|<html|<!doctype/i.test(m)) return 'La hoja no respondió con datos. Revisa que la implementación sea "Cualquier usuario" y que la dirección termine en /exec.';
-  if (/clave|token/i.test(m)) return 'La clave no es correcta. Vuelve a copiarla del menú Caudal de la hoja.';
-  if (/offline|connect|internet|network|conexi|timed out|tiempo/i.test(m)) return 'Sin conexión a internet.';
-  return m.slice(0, 120) || 'Error desconocido.';
+  if (e.clave) return 'La clave no es correcta. Cópiala del menú Caudal.';
+  if (e.cuenta) return 'Cuenta no encontrada. Revisa Parameter en Editar widget.';
+  if (/offline|connect|internet|network|conexi|timed out|tiempo/i.test(String(e))) return 'Sin conexión o la hoja tardó demasiado.';
+  // Nunca mostrar errores crudos de Request: pueden incluir la URL con la clave.
+  return 'La hoja no devolvió datos válidos. Revisa la implementación de Apps Script.';
 }
 
+async function pedir(accion, cuenta) {
+  let url = API + '?accion=' + accion + '&token=' + encodeURIComponent(CLAVE);
+  if (cuenta) url += '&cuenta=' + encodeURIComponent(cuenta);
+  const req = new Request(url);
+  req.timeoutInterval = 7;
+  const j = await req.loadJSON();
+  if (!j || j.ok !== true) throw { clave: /clave|token/i.test(String(j && j.error)) };
+  return j;
+}
 
-async function cargar() {
-  const url = API + '?accion=resumen&token=' + encodeURIComponent(CLAVE) + '&cuenta=' + encodeURIComponent(CUENTA);
+function cuentaValida(c) {
+  return c && typeof c.id === 'string' && c.id.trim() && typeof c.nombre === 'string' && c.nombre.trim();
+}
+
+function resumenValido(d) {
+  if (!d || !cuentaValida(d.cuenta) || !d.r || !d.paleta) return false;
+  const r = d.r, p = d.paleta;
+  const hex = x => /^#[0-9a-f]{6}$/i.test(x);
+  if (![p.hoja, p.pistache, p.azul, p.coral, p.color || d.cuenta.color].every(hex) ||
+      ![p.widget_bien, p.widget_bajo, p.widget_negativo].every(a => Array.isArray(a) && a.length === 3 && a.every(hex))) return false;
+  if (!Number.isFinite(r.libre) || !['bien','bajo','negativo'].includes(r.estado_libre)) return false;
+  if (r.tipo === 'debito') return [r.gastado_mes, r.recibido_mes].every(Number.isFinite);
+  return r.tipo === 'credito' && [r.por_pagar, r.deuda_tarjeta, r.saldo_debito, r.cashback_estimado].every(Number.isFinite)
+    && (r.por_pagar <= 0 || Number.isFinite(r.dias_para_pagar));
+}
+
+async function resumen(id, porLista) {
+  const j = await pedir('resumen', id);
+  const d = { r: j.resumen, cuenta: j.cuenta, paleta: j.paleta, varias: j.cuentas > 1 };
+  if (!resumenValido(d)) throw Error('resumen');
+  // La hoja devuelve la primera cuenta si el parámetro no existe.
+  const coincide = porLista ? d.cuenta.id === id :
+    id === 'activa' || [d.cuenta.id, d.cuenta.nombre].some(s => s.toLowerCase() === id.toLowerCase());
+  if (!coincide) throw { cuenta: true };
+  return d;
+}
+
+async function cargarTodas(limite) {
+  const j = await pedir('cuentas');
+  if (!Array.isArray(j.cuentas) || !j.cuentas.length || !j.cuentas.every(cuentaValida)) throw Error('cuentas');
+  const lista = await Promise.all(j.cuentas.slice(0, limite).map(async c => {
+    try { return await resumen(c.id, true); }
+    catch (e) {
+      if (e.clave) throw e;
+      return { cuenta: c, fallo: e || Error('resumen') };
+    }
+  }));
+  if (lista.every(d => d.fallo)) throw (lista.find(d => d.fallo.cuenta) || lista[0]).fallo;
+  return { lista, total: j.cuentas.length };
+}
+
+// Una instantánea por selección. Nunca mezclar horas, hojas ni tamaños con distinto límite.
+async function cargar(familia) {
   const falta = revisarDatos();
   if (falta) return { error: falta };
-  const fm = FileManager.local();
-  const cache = fm.joinPath(fm.documentsDirectory(), 'caudal-cache-' + CUENTA.toLowerCase().replace(/[^a-z0-9]/g, '') + '.json');
+  const limite = ['activa', 'todas', 'medir'].includes(CUENTA.toLowerCase()) && MAX_FICHAS[familia];
+  const id = limite ? 'lista-' + limite : 'cuenta-' + CUENTA;
+  const llave = 'caudal.widget.' + Script.name() + '.' + id;
   try {
-    const req = new Request(url);
-    req.timeoutInterval = 20;
-    const j = await req.loadJSON();
-    if (!j.ok) throw new Error(j.error);
-    const d = { r: j.resumen, cuenta: j.cuenta, paleta: j.paleta, varias: (j.cuentas || 1) > 1, t: Date.now() };
-    fm.writeString(cache, JSON.stringify(d));
-    return Object.assign(d, { viejo: false });
-  } catch (e) {
-    if (fm.fileExists(cache)) {
-      const c = JSON.parse(fm.readString(cache));
-      return Object.assign(c, { viejo: true });
+    const datos = limite ? await cargarTodas(limite) : { lista: [await resumen(CUENTA, false)], total: 1 };
+    datos.t = Date.now();
+    // El llavero es opcional. Solo guardar respuestas completas, sin archivos en Documentos.
+    if (datos.lista.every(d => !d.fallo)) {
+      try { Keychain.set(llave, JSON.stringify({ api: API, clave: CLAVE, ...datos })); } catch (_) {}
     }
+    return datos;
+  } catch (e) {
+    try {
+      if (e.clave || e.cuenta) {
+        if (Keychain.contains(llave)) Keychain.remove(llave);
+      } else if (Keychain.contains(llave)) {
+        const c = JSON.parse(Keychain.get(llave));
+        // Después de medianoche ya no son fiables «hoy», «mañana» ni el gasto mensual.
+        if (c.api === API && c.clave === CLAVE && Number.isFinite(c.t) && c.t <= Date.now() &&
+            new Date(c.t).toDateString() === new Date().toDateString() &&
+            Array.isArray(c.lista) && c.lista.length === Math.min(c.total, limite || 1) &&
+            c.lista.length && c.lista.every(resumenValido)) {
+          return { lista: c.lista, total: c.total, t: c.t, viejo: true };
+        }
+      }
+    } catch (_) {}
     return { error: motivo(e) };
   }
 }
@@ -262,33 +321,9 @@ function bloqueoRect(w, r) {
 
 const MAX_FICHAS = { small: 2, medium: 2, large: 5 };
 
-async function cargarTodas(familia) {
-  const fm = FileManager.local();
-  const cache = fm.joinPath(fm.documentsDirectory(), 'caudal-cache-todas.json');
-  try {
-    const rq = new Request(API + '?accion=cuentas&token=' + encodeURIComponent(CLAVE));
-    rq.timeoutInterval = 20;
-    const lista = await rq.loadJSON();
-    if (!lista.ok) throw new Error(lista.error);
-    const cuentas = lista.cuentas.slice(0, MAX_FICHAS[familia] || 2);
-    const cada = await Promise.all(cuentas.map(async (c) => {
-      const q = new Request(API + '?accion=resumen&token=' + encodeURIComponent(CLAVE) + '&cuenta=' + encodeURIComponent(c.id));
-      q.timeoutInterval = 20;
-      const j = await q.loadJSON();
-      if (!j.ok) throw new Error(j.error);
-      return { r: j.resumen, cuenta: j.cuenta, paleta: j.paleta };
-    }));
-    const d = { lista: cada, total: lista.cuentas.length, t: Date.now() };
-    fm.writeString(cache, JSON.stringify(d));
-    return Object.assign(d, { viejo: false });
-  } catch (e) {
-    if (fm.fileExists(cache)) return Object.assign(JSON.parse(fm.readString(cache)), { viejo: true });
-    return { error: motivo(e) };
-  }
-}
-
 /** Colores y texto del estado de una cuenta, con SU paleta (no la global). */
 function estadoDe(d) {
+  if (d.fallo) return { ficha: coloresFicha('#555e68') };
   const p = d.paleta, r = d.r, k = r.estado_libre in { bien: 1, bajo: 1, negativo: 1 } ? r.estado_libre : 'bien';
   const fondo = k === 'bien' ? p.widget_bien : k === 'bajo' ? p.widget_bajo : p.widget_negativo;
   const acento = k === 'bien' ? p.hoja : k === 'bajo' ? p.pistache : p.coral;
@@ -455,7 +490,7 @@ function fichaChica(w, d, est) {
   c.addSpacer(1);
   const l3 = c.addStack(); l3.centerAlignContent();
   if (r.tipo === 'debito') {
-    texto(l3, 'Gastado este mes', Font.mediumSystemFont(10), BLANCO(0.85), { minimumScaleFactor: 0.7 });
+    texto(l3, 'Gasto mes', Font.mediumSystemFont(10), BLANCO(0.85), { minimumScaleFactor: 0.7 });
     l3.addSpacer(4);
     l3.addSpacer();
     texto(l3, sinCentavos(r.gastado_mes || 0), Font.boldSystemFont(12), BLANCO(), { minimumScaleFactor: 0.6 });
@@ -537,6 +572,14 @@ function variasFichas(datos, fam) {
   // (el tamaño real cambia según el modelo de iPhone, el zoom de pantalla y la versión de iOS).
   datos.lista.forEach((d, i) => {
     if (i > 0) w.addSpacer(gap);
+    if (d.fallo) {
+      const f = marco(w, ests[i], RADIO_FICHA, 9, 5);
+      const c = f.addStack(); c.layoutVertically();
+      texto(c, d.cuenta.nombre, Font.boldSystemFont(12), BLANCO());
+      texto(c, 'Sin datos', Font.mediumSystemFont(13), BLANCO());
+      f.addSpacer(); estirarAlto(f);
+      return;
+    }
     (chico ? fichaChica : fichaMediana)(w, d, ests[i]);
   });
   w.addSpacer(4);
@@ -548,11 +591,11 @@ function variasFichas(datos, fam) {
   const cuadro = fila.addStack(); cuadro.size = new Size(9, 12); cuadro.centerAlignContent();
   const im = cuadro.addImage(iconoActualizar(tono));
   im.imageSize = new Size(9, 9); fila.addSpacer(3);
-  let pie = horaTexto(datos.t);
-  if (MEDIR) { let sz = { width: 0, height: 0 }; try { sz = Device.screenSize(); } catch (e) {}
+  let pie = (datos.viejo ? 'Copia · ' : '') + horaTexto(datos.t);
+  if (MEDIR && !datos.viejo) { let sz = { width: 0, height: 0 }; try { sz = Device.screenSize(); } catch (e) {}
     pie = Math.round(sz.width) + '×' + Math.round(sz.height) + ' · ' + fam + ' · ' + VERSION; }
-  texto(fila, pie + (datos.viejo ? ' · sin conexión' : '') + (!chico && datos.total > n ? ' · +' + (datos.total - n) + ' más' : ''),
-    Font.semiboldSystemFont(9), tono);
+  texto(fila, pie + (datos.total > n ? ' · +' + (datos.total - n) + ' más' : ''),
+    Font.semiboldSystemFont(9), tono, { minimumScaleFactor: 0.7 });
   fila.addSpacer();
   return w;
 }
@@ -562,7 +605,7 @@ let DATOS = null;
 function pieHora(stack) {
   const hora = DATOS.t ? new Date(DATOS.t) : new Date();
   const df = new DateFormatter(); df.locale = 'es_MX'; df.dateFormat = 'h:mm a';
-  texto(stack, (DATOS.viejo ? 'Sin conexión · ' : 'Actualizado ') + df.string(hora).replace('a. m.', 'a.m.').replace('p. m.', 'p.m.'),
+  texto(stack, (DATOS.viejo ? 'Copia · ' : 'Actualizado ') + df.string(hora).replace('a. m.', 'a.m.').replace('p. m.', 'p.m.'),
     Font.mediumSystemFont(9), DATOS.viejo ? col(C.pistache, 0.9) : BLANCO(0.6));
 }
 
@@ -572,22 +615,21 @@ function abrir(w) {
 }
 
 async function crear() {
-  const fam0 = config.widgetFamily || 'medium';
-  // Sin parámetro, en mediano o grande: todas las cuentas en un solo widget.
-  if ((CUENTA === 'activa' || CUENTA.toLowerCase() === 'todas' || MEDIR) && (fam0 === 'small' || fam0 === 'medium' || fam0 === 'large')) {
-    const todas = await cargarTodas(fam0);
-    if (!todas.error && todas.lista.length > 1) return abrir(variasFichas(todas, fam0));
-  }
-  const datos = await cargar();
-  DATOS = datos;
   const fam = config.widgetFamily || 'medium';
+  const carga = await cargar(fam);
+  if (!carga.error && carga.lista.length > 1) return abrir(variasFichas(carga, fam));
+  const datos = carga.error ? carga : { ...carga.lista[0], t: carga.t, viejo: carga.viejo };
+  DATOS = datos;
   const w = new ListWidget();
-  // iOS decide cuándo refrescar (normalmente cada 5–15 min). Pedimos lo más pronto posible.
+  // La hora efectiva de actualización depende de iOS.
   w.refreshAfterDate = new Date(Date.now() + 5 * 60 * 1000);
 
+  if (fam.startsWith('accessory') && (datos.error || datos.viejo)) {
+    w.addText(datos.viejo ? 'Copia · ' + horaTexto(datos.t) : 'Revisa Caudal');
+    return w;
+  }
   if (datos.error) {
-    if (fam.indexOf('accessory') !== 0) w.backgroundColor = new Color('#0b100e');
-    if (fam === 'accessoryInline') { w.addText('Caudal sin conexión'); return w; }
+    w.backgroundColor = new Color('#0b100e');
     texto(w, 'Caudal: no se pudo cargar', Font.semiboldSystemFont(13), BLANCO(), { lineLimit: 2 });
     w.addSpacer(4);
     texto(w, String(datos.error), Font.mediumSystemFont(10), BLANCO(0.75), { lineLimit: 6 });
