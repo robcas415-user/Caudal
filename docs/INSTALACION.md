@@ -99,8 +99,28 @@ En la app de tu mamá:
     cuenta, con su color y lo que le toca según su tipo). Vistas previas en
     [`capturas-widget/`](capturas-widget/) (simulación, no capturas del iPhone).
   - **Con parámetro** (`DiDi`, `Nu`…): solo esa cuenta, chico o mediano.
-  - Cómo actualizarlo: en Scriptable abre el script, borra todo, pega el archivo nuevo y vuelve a poner
-    `API` y `CLAVE`. El widget de la pantalla de inicio se actualiza solo.
+  - Para actualizar, abre el mismo script en Scriptable y sustituye el código desde
+    `// 2. Pantalla de inicio` hasta el final por el mismo tramo del archivo nuevo.
+    Conserva tus líneas privadas `API` y `CLAVE`. Guarda y pulsa ▶ para comprobar la vista previa.
+    Si tu versión no tiene ese comentario, pega el archivo completo y configura ambas líneas de nuevo.
+
+### Si el widget falla
+
+- **Choose a script** aparece antes de ejecutar Caudal. Mantén pulsado el widget → **Editar widget**
+  → **Script** → elige el script que acabas de probar. Deja **Parameter** vacío para ver ambas cuentas.
+  Si el script no aparece, comprueba que se abre en Scriptable. Si ya estaba seleccionado y sigue
+  igual, vuelve a añadir solo el widget de Scriptable y elige el script de nuevo.
+- **Sin datos** en una ficha indica que faltó esa respuesta. Las demás muestran cifras actualizadas.
+  **Cuenta no encontrada** indica que debes revisar el nombre o ID en **Parameter**.
+- **Copia** muestra la hora de la última consulta completa de ese día en el teléfono.
+  Si falla toda la consulta, comprueba los importes en la app antes de usarlos. En pantalla
+  bloqueada se ocultan los importes de la copia. iOS decide cuándo vuelve a ejecutar el widget.
+- La copia usa el llavero de Scriptable e incluye la dirección y la clave para comprobar que
+  sigue siendo la misma conexión. No compartas el script configurado ni lo subas al repositorio.
+  Si cambiaste de versión, ejecuta el script con conexión para crear la primera copia.
+- **Caudal: no se pudo cargar** muestra el motivo y la versión del script. Revisa la dirección terminada en `/exec`,
+  la clave y la implementación de Apps Script. No hace falta cambiar la hoja para esta actualización.
+- Para volver al [widget de la v64](https://raw.githubusercontent.com/robcas415-user/Caudal/v64/scriptable/Caudal-widget.js), pega ese archivo en Scriptable y vuelve a configurar `API` y `CLAVE`.
 
 ## 6. Recordatorios
 
