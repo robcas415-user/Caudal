@@ -1699,14 +1699,38 @@ body::before {
 @media (prefers-reduced-motion: reduce) { ::view-transition-old(root), ::view-transition-new(root) { animation: none; } }
 
 /* Comparar el saldo del banco y el de Caudal sin cambiar de pantalla. */
-.conciliar { display: grid; gap: 14px; margin-bottom: 18px; }
-.conciliar label { display: grid; grid-template-columns: minmax(0,1fr) minmax(100px,38%); align-items: center; gap: 8px; font-weight: 600; }
-.conciliar small, .conciliar p { display: block; font-size: 14px; font-weight: 400; line-height: 1.4; color: var(--text-2); margin: 4px 0 0; }
-.conciliar input { width: 100%; min-width: 0; background: var(--fill); color: var(--text); text-align: right; padding: 12px 8px; font-size: 18px; font-variant-numeric: tabular-nums; border-radius: 12px; border: 1px solid var(--stroke); }
+.conciliar { margin-bottom: 12px; font-variant-numeric: tabular-nums; }
+.conciliar p, .conciliar small, #cuadre-previo { font-size: 14px; line-height: 1.4; color: var(--text-2); margin: 0; }
+.conciliar .cn-intro { margin: 4px 0 18px; font-size: 15px; }
+.cn-columnas, .cn-campo, .cn-rend label {
+  display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); align-items: center; gap: 6px 10px;
+}
+.cn-columnas { color: var(--text-2); font-size: 13px; font-weight: 600; padding-bottom: 8px; }
+.cn-columnas span:last-child { text-align: right; }
+.cn-campo { padding: 12px 0; border-top: 1px solid var(--sep); }
+.cn-campo label, .cn-usar, .cn-total, .cn-fila { display: flex; align-items: center; gap: 6px; }
+.cn-campo label { grid-column: 1 / -1; font-size: 15px; font-weight: 600; }
+.cn-campo span .ico { width: 19px; height: 19px; display: block; color: var(--blue); }
+.cn-campo + .cn-campo label .ico { color: var(--lime); }
+.cn-usar { min-height: 46px; padding: 0 8px; border-radius: 13px; justify-content: space-between;
+  background: var(--mint-soft); color: var(--mint); font-size: clamp(14px,4.3vw,17px); font-weight: 600; overflow-wrap: anywhere; }
+.cn-usar:active { background: var(--fill); }
+.cn-campo .cn-usar .ico { width: 14px; color: currentColor; }
+.conciliar input { width: 100%; min-width: 0; background: var(--fill); color: var(--text); text-align: right;
+  padding: 0 10px; height: 46px; font-size: 17px; border-radius: 13px; border: 1px solid var(--stroke); }
 .conciliar input:focus { outline: 2px solid var(--mint); }
-#cuadre-previo { border-radius: 14px; padding: 14px; background: var(--mint-soft); color: var(--text); }
-#cuadre-previo strong { font-size: 17px; font-variant-numeric: tabular-nums; }
-.conciliar summary, .cn-link { padding: 10px 0; min-height: 44px; cursor: pointer; font-weight: 600; text-align: left; color: var(--mint); }
-.conciliar summary { color: var(--text); }
-.cn-link { border-top: 1px solid var(--sep); }
+.conciliar summary, .cn-link { padding: 12px 0; min-height: 46px; cursor: pointer; font-weight: 500;
+  font-size: 15px; text-align: left; color: var(--text-2); overflow-wrap: anywhere; }
+.cn-rend, .cn-link { border-top: 1px solid var(--sep); }
+.cn-rend label { font-size: 14px; padding-bottom: 12px; }
+.cn-rend small { display: block; font-size: 13px; }
+.cn-link { display: block; width: 100%; color: var(--mint); }
+.cn-mas > details { padding-bottom: 6px; }
+#cuadre-previo { margin: 6px 0; padding: 12px 14px; background: var(--fill); border-radius: 16px; }
+#cuadre-previo.cn-listo { background: var(--mint-soft); }
+.cn-total, .cn-fila { justify-content: space-between; flex-wrap: wrap; }
+.cn-total { color: var(--text); font-weight: 600; }
+.cn-total strong { font-size: 22px; color: var(--mint); letter-spacing: -.03em; }
+#cuadre-previo p { margin-top: 6px; }
+.conciliar .cn-neg, #cuadre-previo.cn-neg { color: var(--red); }
 #hoja-guardar:disabled { opacity: .55; }

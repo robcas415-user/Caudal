@@ -1758,35 +1758,62 @@
     guardarBtn.textContent = 'Confirmar saldos';
     var panel = h('div', { class: 'conciliar' });
     cuerpo.appendChild(panel);
-    function campo(id, etiqueta, ayuda) {
-      panel.appendChild(h('label', {}, [
-        h('span', { text: etiqueta }, [h('small', { text: ayuda })]),
-        h('input', { id: 'f-' + id, placeholder: '0.00', inputmode: 'decimal', autocomplete: 'off',
-          'aria-label': etiqueta, oninput: vistaCuadre })
+    panel.appendChild(h('p', { class: 'cn-intro', text: 'Escribe lo que ves en el banco. Si coincide con Caudal, toca el importe para copiarlo.' }));
+    function entrada(id, etiqueta) {
+      return h('input', { id: 'f-' + id, placeholder: '0.00', inputmode: 'decimal', autocomplete: 'off',
+        'aria-label': etiqueta, oninput: vistaCuadre });
+    }
+    function campo(id, etiqueta, saldo, icono) {
+      var input = entrada(id, etiqueta + ' en el banco');
+      var copiar = saldo >= 0 && saldo <= 10000000;
+      var referencia = h(copiar ? 'button' : 'span', {
+        class: copiar ? 'cn-usar' : 'cn-neg', text: cdPesos(saldo)
+      });
+      if (copiar) {
+        referencia.type = 'button';
+        referencia.setAttribute('aria-label', 'Usar ' + cdPesos(saldo) + ' para ' + etiqueta);
+        referencia.appendChild(h('span', { html: ico('chevron') }));
+        referencia.onclick = function () {
+          input.value = saldo.toFixed(2);
+          vistaCuadre();
+        };
+      }
+      panel.appendChild(h('div', { class: 'cn-campo' }, [
+        h('label', { for: input.id }, [h('span', { html: ico(icono) }), etiqueta]),
+        referencia, input
       ]));
     }
-    campo('saldo', 'Saldo de débito', 'En Caudal ' + cdPesos(r.saldo_debito));
-    if (!soloDebito) campo('deuda', 'Saldo a la fecha', 'Deuda total de tarjeta · ' + cdPesos(r.deuda_tarjeta));
-    campo('rendimiento', 'Rendimientos totales', control.rendimiento == null ?
-      'Opcional · primera referencia' : 'Opcional · anterior ' + cdPesos(control.rendimiento));
-    panel.appendChild(h('p', { text: 'Copia los saldos del banco. El saldo a la fecha no es un pago ni una compra.', hidden: soloDebito }));
-    panel.appendChild(h('div', { id: 'cuadre-previo', 'aria-live': 'polite' }));
+    panel.appendChild(h('div', { class: 'cn-columnas', 'aria-hidden': true }, [
+      h('span', { text: 'En Caudal' }), h('span', { text: 'En el banco' })
+    ]));
+    campo('saldo', 'Saldo de débito', r.saldo_debito, 'wallet');
+    if (!soloDebito) campo('deuda', 'Tarjeta · Saldo a la fecha', r.deuda_tarjeta, 'card');
+    var lectura = entrada('rendimiento', 'Rendimientos totales');
+    panel.appendChild(h('details', { class: 'cn-rend' }, [
+      h('summary', { text: 'Rendimientos', id: 'cn-lectura' }),
+      h('label', { for: lectura.id }, [h('span', { text: 'Total acumulado' }, [
+        h('small', { text: control.rendimiento == null ? 'Primera referencia' : 'Anterior ' + cdPesos(control.rendimiento) })
+      ]), lectura])
+    ]));
+    panel.appendChild(h('div', { id: 'cuadre-previo', 'aria-live': 'polite', 'aria-atomic': true }));
+    var opciones = h('details', { class: 'cn-mas' }, [h('summary', { text: 'Más opciones' })]);
+    panel.appendChild(opciones);
     var historial = h('details', {}, [h('summary', { text: 'Cuadres recientes' })]);
     if (!control.historial.length) historial.appendChild(h('p', { text: 'Aún no hay cuadres.' }));
     control.historial.forEach(function (m) {
       historial.appendChild(h('p', { text: fecha(m.fecha, false) + ' · ' + m.titulo + ' · ' + cdPesos(m.monto) }));
     });
-    panel.appendChild(historial);
+    opciones.appendChild(historial);
     if (control.ultimo) {
       var titulo = cdEsCuadre(control.ultimo) ? 'cuadre completo' : nombreMov(control.ultimo);
-      panel.appendChild(h('button', { type: 'button', class: 'cn-link', text: 'Deshacer último · ' + titulo,
+      opciones.appendChild(h('button', { type: 'button', class: 'cn-link', text: 'Deshacer último · ' + titulo,
         onclick: function () {
           var detalle = control.grupo.map(function (m) { return nombreMov(m) + ' · ' + cdPesos(m.monto); }).join('\n');
           if (confirm('¿Deshacer en ' + cuenta.nombre + '?\n' + detalle + '\nSe conservará el registro anulado en la hoja.'))
             guardarCuadre(true);
         } }));
     }
-    panel.appendChild(h('button', { type: 'button', class: 'cn-link', text: 'Ajuste individual' + (cbActivo() ? ' o cashback' : ''),
+    opciones.appendChild(h('button', { type: 'button', class: 'cn-link', text: 'Ajuste individual' + (cbActivo() ? ' o cashback' : ''),
       onclick: function () { abrirForm('otro', null, { individual: true }); } }));
     vistaCuadre();
     abrirHoja();
@@ -1809,20 +1836,35 @@
     var vista = $('#cuadre-previo'), boton = $('#hoja-guardar');
     boton.disabled = true;
     vista.textContent = '';
-    if (!valorDe('saldo') || ($('#f-deuda') && !valorDe('deuda'))) {
-      vista.textContent = 'Completa los saldos para ver cuánto te quedará libre.';
+    vista.className = '';
+    var lectura = valorDe('rendimiento');
+    $('#cn-lectura').textContent = 'Rendimientos · ' + (lectura || 'Opcional');
+    var faltaSaldo = !valorDe('saldo'), faltaDeuda = $('#f-deuda') && !valorDe('deuda');
+    if (faltaSaldo || faltaDeuda) {
+      vista.textContent = faltaSaldo && faltaDeuda ? 'Usa la deuda total de la tarjeta, no el pago del mes.' :
+        faltaSaldo ? 'Falta el saldo de débito.' : 'Falta el saldo a la fecha de la tarjeta.';
       return;
     }
     try {
       var plan = leerCuadre().plan;
-      vista.appendChild(h('strong', { text: 'Libre después del cuadre · ' + cdPesos(plan.libre) }));
-      if (plan.base) vista.appendChild(h('p', { text: 'El primer acumulado sirve de referencia. Ya está incluido en el saldo.' }));
+      vista.className = 'cn-listo';
+      vista.appendChild(h('div', { class: 'cn-total' }, [
+        plan.filas.length ? 'Libre después del ajuste' : 'Libre · Todo cuadra',
+        h('strong', { class: plan.libre < 0 ? 'cn-neg' : '', text: cdPesos(plan.libre) })
+      ]));
+      if (plan.base) vista.appendChild(h('p', { text: 'El primer acumulado se guarda como referencia. Ya está incluido en el saldo.' }));
       plan.filas.forEach(function (m) {
-        if (m.monto) vista.appendChild(h('p', { text: m.descripcion + ' · ' + (m.monto > 0 ? '+' : '') + cdPesos(m.monto) }));
+        if (m.monto) vista.appendChild(h('p', { class: 'cn-fila' }, [
+          m.medio === 'credito' ? 'Deuda de tarjeta' : m.descripcion,
+          h('b', { text: (m.monto > 0 ? '+' : '') + cdPesos(m.monto) })
+        ]));
       });
-      if (!plan.filas.length) vista.appendChild(h('p', { text: 'Ya cuadra. No hay cambios.' }));
+      if (!plan.filas.length) vista.appendChild(h('p', { text: 'Los saldos coinciden. Puedes cerrar sin guardar.' }));
       boton.disabled = !plan.filas.length;
-    } catch (e) { vista.textContent = e.message; }
+    } catch (e) {
+      vista.className = 'cn-neg';
+      vista.textContent = e.message;
+    }
   }
 
   async function guardarCuadre(deshacer) {
