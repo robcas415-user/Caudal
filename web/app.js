@@ -125,7 +125,7 @@
       todas.forEach(function (t) { t.movimientos.forEach(function (m) { movs.push(Object.assign({}, m, { cuenta: t.id })); }); });
       return {
         ok: true, resumen: todas[0].resumen, config: todas[0].config, movimientos: cdOrdenar(movs).reverse(), campos: CAUDAL_CONFIG,
-        cuentas: todas.map(function (t) { return { id: t.id, nombre: t.nombre, tipo: t.tipo, color: t.color, resumen: t.resumen, config: t.config }; })
+        cuentas: todas.map(function (t) { return { id: t.id, nombre: t.nombre, tipo: t.tipo, color: t.color, resumen: t.resumen, config: t.config, control: cdControl(t.movimientos, t.resumen) }; })
       };
     },
     llamar: async function (accion, datos) {
@@ -137,6 +137,20 @@
       var cta = cdBuscarCuenta(cuentas, e0.cuenta) || cdBuscarCuenta(cuentas, (d.movs.filter(function (x) { return x.id === (datos && datos.id); })[0] || {}).cuenta) || cuentas[0];
       var cfgC = cdConfigDeCuenta(d.config, cta, cta.id === cuentas[0].id);
       var cfg = cdNormalizarConfig(cfgC);
+      if (accion === 'conciliar' || accion === 'deshacer') {
+        var actual = this.estado(d).cuentas.find(function (c) { return c.id === datos.cuenta; });
+        if (!actual) throw Error('Cuenta desconocida.');
+        if (accion === 'deshacer') {
+          var grupo = cdRevisarUltimo(actual.control, datos);
+          d.movs = d.movs.filter(function (m) { return !grupo.some(function (g) { return g.id === m.id; }); });
+        } else {
+          var plan = cdPlanCuadre(actual.resumen, actual.control, datos);
+          if (!plan.filas.length) throw Error('Los saldos ya coinciden.');
+          d.movs = d.movs.concat(cdFilasCuadre(plan, actual.id, 'd' + Date.now(), new Date().toISOString()));
+        }
+        this.guardarDatos(d);
+        return this.estado(d);
+      }
       if (accion === 'activa') return { ok: true };
       if (accion === 'cuenta') {
         var nueva = Object.assign({ id: 'c' + Date.now().toString(36), tipo: 'debito', color: CD_COLOR_BASE }, datos.datos || {});
@@ -625,7 +639,7 @@
     } else if (r.deuda_tarjeta > 0) {
       // Nada vencido; lo comprado desde el corte se paga en el siguiente estado de cuenta.
       var faltan = cdDiasEntre(r.hoy, lim);
-      html += '<p class="tc-etq">Nada que pagar por ahora</p><p class="tc-monto num">' + montoHtml(r.deuda_tarjeta) + '</p>' +
+      html += '<p class="tc-etq">Corte cubierto · deuda total</p><p class="tc-monto num">' + montoHtml(r.deuda_tarjeta) + '</p>' +
         '<div class="tc-plazo"><span>Se paga antes del ' + esc(fecha(lim)) + '</span><span class="tc-dias">Faltan <b>' + faltan + '</b> días</span></div>';
       accion = 'Pagar antes';
     } else {
@@ -1590,7 +1604,7 @@
     } else if (tipo === 'deposito') {
       txt = n > 0 ? 'Tendrías ' + cdPesos(r.libre + n - previo) + (deb ? ' en ' + cf.nombre : ' libres') : 'Lo que llegó a tu ' + cf.nombre + (deb ? '' : ' débito');
     } else if (tipo === 'pago_tarjeta') {
-      txt = n > 0 ? (r.tarjeta.por_pagar - n + previo > 0 ? 'Quedarían ' + cdPesos(r.tarjeta.por_pagar - n + previo) + ' por pagar' : 'Quedas al corriente') : 'Pagar la tarjeta no cambia tu Libre';
+      txt = n > 0 ? (r.tarjeta.por_pagar - n + previo > 0 ? 'Quedarían ' + cdPesos(r.tarjeta.por_pagar - n + previo) + ' por pagar' : 'Corte cubierto') : 'Anota solo el pago realizado desde débito. Para actualizar la deuda usa Cuadrar.';
     } else if (formActual.cuadrar && valorDe('clase') === 'cashback') {
       var cbS = saldoCashback(r, cfg), aTarjeta = valorDe('cbdest') !== 'debito';
       txt = n > 0 ? (aTarjeta ? 'La tarjeta deberá ' + cdPesos(n) + ' menos' : 'Entran ' + cdPesos(n) + ' a tu débito') + ': tu Libre sube'
@@ -1611,6 +1625,11 @@
         : ($('#f-encorte') && $('#f-encorte').checked ? (cdDiasEntre(r.hoy, r.tarjeta.fecha_limite) < 0 ? 'Se suma al pago que venció el ' : 'Se suma al pago del ') + fecha(r.tarjeta.fecha_limite, false)
           : 'Entra en el próximo pago, antes del ' + fecha(limiteSiguiente(r), false));
     }
+    if (!formActual.mov && !deb && n > 0 && ['compra', 'deposito', 'pago_tarjeta'].includes(tipo)) {
+      var efecto = cdEfecto({ tipo: tipo, monto: n, medio: valorDe('medio') }, cfg);
+      txt += ' · Débito ' + cdPesos(r.saldo_debito + efecto.debito) + ' · Deuda total ' +
+        cdPesos(r.deuda_tarjeta + efecto.deuda) + (tipo === 'pago_tarjeta' ? ' · Libre ' + cdPesos(r.libre) : '');
+    }
     nota.textContent = txt;
   }
 
@@ -1620,9 +1639,114 @@
     return estado.cuentas.filter(function (c) { return c.id === id; })[0] || estado.cuenta;
   }
 
+  // Mantener la misma referencia desde la vista previa hasta la escritura.
+  function abrirConciliacion(cuenta) {
+    var r = cuenta.resumen, control = cuenta.control, soloDebito = cuenta.tipo === 'debito';
+    var cuerpo = $('#hoja-cuerpo'), guardarBtn = $('#hoja-guardar');
+    formActual = { tipo: 'conciliar', cuenta: cuenta.id, referencia: cuenta };
+    cuerpo.innerHTML = '';
+    $('#hoja-error').hidden = $('#hoja-borrar').hidden = $('#hoja-sub').hidden = true;
+    $('#hoja-titulo').textContent = 'Cuadrar con ' + cuenta.nombre;
+    guardarBtn.classList.remove('apagado');
+    guardarBtn.textContent = 'Confirmar saldos';
+    var panel = h('div', { class: 'conciliar' });
+    cuerpo.appendChild(panel);
+    function campo(id, etiqueta, ayuda) {
+      panel.appendChild(h('label', {}, [
+        h('span', { text: etiqueta }, [h('small', { text: ayuda })]),
+        h('input', { id: 'f-' + id, placeholder: '0.00', inputmode: 'decimal', autocomplete: 'off',
+          'aria-label': etiqueta, oninput: vistaCuadre })
+      ]));
+    }
+    campo('saldo', 'Saldo de débito', 'En Caudal ' + cdPesos(r.saldo_debito));
+    if (!soloDebito) campo('deuda', 'Saldo a la fecha', 'Deuda total de tarjeta · ' + cdPesos(r.deuda_tarjeta));
+    campo('rendimiento', 'Rendimientos totales', control.rendimiento == null ?
+      'Opcional · primera referencia' : 'Opcional · anterior ' + cdPesos(control.rendimiento));
+    panel.appendChild(h('p', { text: 'Copia los saldos del banco. El saldo a la fecha no es un pago ni una compra.', hidden: soloDebito }));
+    panel.appendChild(h('div', { id: 'cuadre-previo', 'aria-live': 'polite' }));
+    var historial = h('details', {}, [h('summary', { text: 'Cuadres recientes' })]);
+    if (!control.historial.length) historial.appendChild(h('p', { text: 'Aún no hay cuadres.' }));
+    control.historial.forEach(function (m) {
+      historial.appendChild(h('p', { text: fecha(m.fecha, false) + ' · ' + m.titulo + ' · ' + cdPesos(m.monto) }));
+    });
+    panel.appendChild(historial);
+    if (control.ultimo) {
+      var titulo = cdEsCuadre(control.ultimo) ? 'cuadre completo' : nombreMov(control.ultimo);
+      panel.appendChild(h('button', { type: 'button', class: 'cn-link', text: 'Deshacer último · ' + titulo,
+        onclick: function () {
+          var detalle = control.grupo.map(function (m) { return nombreMov(m) + ' · ' + cdPesos(m.monto); }).join('\n');
+          if (confirm('¿Deshacer en ' + cuenta.nombre + '?\n' + detalle + '\nSe conservará el registro anulado en la hoja.'))
+            guardarCuadre(true);
+        } }));
+    }
+    panel.appendChild(h('button', { type: 'button', class: 'cn-link', text: 'Ajuste individual' + (cbActivo() ? ' o cashback' : ''),
+      onclick: function () { abrirForm('otro', null, { individual: true }); } }));
+    vistaCuadre();
+    abrirHoja();
+  }
+
+  function leerCuadre() {
+    var c = formActual.referencia;
+    function importe(id) {
+      var s = valorDe(id);
+      if (!/^\d+(?:[.,]\d{1,2})?$/.test(s)) throw Error('Escribe los saldos sin separador de miles y con máximo dos decimales.');
+      return Number(s.replace(',', '.'));
+    }
+    var datos = { cuenta: c.id, revision: c.control.revision, debito: importe('saldo') };
+    if (c.tipo === 'credito') datos.deuda = importe('deuda');
+    if (valorDe('rendimiento')) datos.rendimiento = importe('rendimiento');
+    return { datos: datos, plan: cdPlanCuadre(c.resumen, c.control, datos) };
+  }
+
+  function vistaCuadre() {
+    var vista = $('#cuadre-previo'), boton = $('#hoja-guardar');
+    boton.disabled = true;
+    vista.textContent = '';
+    if (!valorDe('saldo') || ($('#f-deuda') && !valorDe('deuda'))) {
+      vista.textContent = 'Completa los saldos para ver cuánto te quedará libre.';
+      return;
+    }
+    try {
+      var plan = leerCuadre().plan;
+      vista.appendChild(h('strong', { text: 'Libre después del cuadre · ' + cdPesos(plan.libre) }));
+      if (plan.base) vista.appendChild(h('p', { text: 'El primer acumulado sirve de referencia. Ya está incluido en el saldo.' }));
+      plan.filas.forEach(function (m) {
+        if (m.monto) vista.appendChild(h('p', { text: m.descripcion + ' · ' + (m.monto > 0 ? '+' : '') + cdPesos(m.monto) }));
+      });
+      if (!plan.filas.length) vista.appendChild(h('p', { text: 'Ya cuadra. No hay cambios.' }));
+      boton.disabled = !plan.filas.length;
+    } catch (e) { vista.textContent = e.message; }
+  }
+
+  async function guardarCuadre(deshacer) {
+    var actual = formActual;
+    if (!actual || actual.ocupado) return;
+    var c = actual.referencia, btn = $('#hoja-guardar');
+    try {
+      var datos = deshacer ? { cuenta: c.id, revision: c.control.revision } : leerCuadre().datos;
+      actual.ocupado = true;
+      btn.disabled = true;
+      btn.textContent = 'Guardando…';
+      $$('.conciliar input, .conciliar button').forEach(function (el) { el.disabled = true; });
+      var res = await llamar(deshacer ? 'deshacer' : 'conciliar', datos);
+      recibir(res);
+      if (actual === formActual) cerrarForm();
+      avisar(deshacer ? 'Operación anulada' : 'Saldos conciliados');
+    } catch (e) {
+      if (actual !== formActual) return;
+      actual.ocupado = false;
+      $$('.conciliar input, .conciliar button').forEach(function (el) { el.disabled = false; });
+      btn.textContent = 'Confirmar saldos';
+      vistaCuadre();
+      mostrarErrorForm(e.message);
+    }
+  }
+
   function abrirForm(tipo, mov, pre) {
     if (!estado) return;
     pre = pre || {};
+    if (estado.cuenta.control && ((tipo === 'otro' && !mov && !pre.individual && pre.clase !== 'cashback') ||
+        (mov && cdEsCuadre(mov)))) return abrirConciliacion(estado.cuenta);
     formActual = { tipo: tipo, mov: mov || null, cuenta: estado.cuenta.id };
     var deb = esDebito();
     teclado.txt = ''; teclado.negativo = false;
@@ -1786,6 +1910,8 @@
   async function enviarForm(ev) {
     ev.preventDefault();
     if (!formActual) return;
+    if ($('#hoja-guardar').disabled) return;
+    if (formActual.tipo === 'conciliar') return guardarCuadre(false);
     var tipo = formActual.tipo, mov = { monto: teclado.txt, fecha: valorDe('fecha'), descripcion: valorDe('descripcion') };
     if (tipo === 'compra') { mov.tipo = 'compra'; mov.medio = valorDe('medio'); mov.categoria = valorDe('categoria'); }
     else if (tipo === 'deposito') { mov.tipo = 'deposito'; mov.nuevo_periodo = false; }
@@ -1825,6 +1951,10 @@
     var cf = cuentaDelForm();
     mov.cuenta = cf.id;
     if (cf.tipo === 'debito' && mov.tipo === 'compra') mov.medio = 'debito';
+    if (!formActual.mov) {
+      var alerta = cdAlertaMovimiento(estado.movimientos, mov, cf.resumen);
+      if (alerta && !confirm(alerta + '\nSi solo quieres actualizar el saldo, cancela y usa Cuadrar.')) return;
+    }
     if (n > 1000000) { sacudir(); mostrarErrorForm('Ese monto parece demasiado grande. Revísalo.'); return; }
     $('#hoja-error').hidden = true;
     var btn = $('#hoja-guardar'); btn.disabled = true; btn.textContent = 'Guardando…';
@@ -1978,6 +2108,7 @@
     document.addEventListener('keydown', function (ev) {
       if (!formActual) return;
       if (ev.key === 'Escape') { cerrarForm(); return; }
+      if (formActual.tipo === 'conciliar') return;
       var t = ev.target;
       if (t && (t.tagName === 'INPUT' && t.type !== 'checkbox' || t.tagName === 'TEXTAREA')) return;
       var k = ev.key === ',' ? '.' : ev.key === 'Backspace' ? 'borrar' : ev.key;
