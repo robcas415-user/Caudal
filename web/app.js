@@ -218,6 +218,7 @@
       else if (attrs[k] !== false && attrs[k] != null) el.setAttribute(k, attrs[k] === true ? '' : attrs[k]);
     });
     (hijos || []).forEach(function (c) { if (c != null) el.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); });
+    if (el.classList.contains('chips')) bordesChips(el);
     return el;
   }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -817,36 +818,142 @@
     g.appendChild(caja);
   }
 
-  /** Compras que entraron por el ícono Anotar y aún no tienen categoría elegida. */
-  function porRevisar() {
-    return estado.movimientos.filter(function (m) { return m.tipo === 'compra' && m.origen === 'atajo' && !String(m.descripcion || '').trim(); });
+  // El total del día incluye compras ya clasificadas. Solo se ofrecen las pendientes.
+  function diasPorRevisar(movimientos) {
+    var dias = new Map();
+    movimientos.forEach(function (m) {
+      if (m.tipo !== 'compra') return;
+      if (!dias.has(m.fecha)) dias.set(m.fecha, { fecha: m.fecha, centavos: 0, pendientes: [] });
+      var dia = dias.get(m.fecha);
+      dia.centavos += Math.round(m.monto * 100);
+      if (m.origen === 'atajo' && !String(m.descripcion || '').trim()) dia.pendientes.push(m);
+    });
+    return Array.from(dias.values()).filter(function (d) { return d.pendientes.length; });
   }
 
-  function pintarRevisar() {
-    var g = $('#grupo-revisar'), lista = porRevisar().slice(0, 5);
-    g.hidden = !lista.length;
-    g.innerHTML = '';
-    if (!lista.length) return;
-    g.appendChild(h('div', { class: 'grupo-cabeza' }, [h('h2', { class: 'grupo-titulo', text: '¿En qué fue?' })]));
-    g.appendChild(h('p', { class: 'grupo-sub', text: 'Compras anotadas rápido. Toca la categoría para acomodarlas.' }));
-    var caja = h('div', { class: 'lista-ios' });
-    lista.forEach(function (m) {
-      var fila = h('div', { class: 'revisar' });
-      fila.appendChild(h('div', { class: 'revisar-top', html: '<span>' + esc(diaCorto(m.fecha)) + ' · ' + (m.medio === 'debito' ? 'Débito' : 'Tarjeta') + '</span><b class="num">' + cdPesos(m.monto) + '</b>' }));
-      var chips = h('div', { class: 'chips' });
-      cdLista(estado.config.categorias).forEach(function (c) {
-        chips.appendChild(h('button', { type: 'button', class: 'chip', html: ico(icoCategoria(c)) + esc(c), onclick: async function () {
-          fila.classList.add('guardando');
-          try {
-            recibir(await llamar('editar', { id: m.id, mov: { tipo: 'compra', medio: m.medio, monto: m.monto, fecha: m.fecha, categoria: c, descripcion: c } }));
-            avisar(cdPesos(m.monto) + ' en ' + c);
-          } catch (e) { fila.classList.remove('guardando'); avisar(e.message, 4000, 'error'); }
-        } }));
-      });
-      fila.appendChild(chips);
-      caja.appendChild(fila);
+  // El degradado se retira al llegar a cada extremo, también al rotar o abrir Detalles.
+  function bordesChips(fila) {
+    function medir() {
+      var rango = fila.scrollWidth - fila.clientWidth;
+      fila.classList.toggle('hay-antes', fila.scrollLeft > 1 && rango > 1);
+      fila.classList.toggle('hay-despues', rango - fila.scrollLeft > 1 && rango > 1);
+    }
+    fila.addEventListener('scroll', medir, { passive: true });
+    fila.addEventListener('focusin', function (ev) {
+      if (ev.target.matches(':focus-visible')) ev.target.scrollIntoView({ inline: 'nearest', block: 'nearest' });
     });
-    g.appendChild(caja);
+    if (window.ResizeObserver) new ResizeObserver(medir).observe(fila);
+    requestAnimationFrame(medir);
+  }
+
+  var revisionDia = {}, clasificando = false;
+
+  function pintarRevisar() {
+    var g = $('#grupo-revisar'), dias = diasPorRevisar(estado.movimientos);
+    var anterior = $('details', g);
+    var abierto = anterior && anterior.open && revisionDia.cuenta === estado.cuenta.id;
+    g.hidden = !dias.length;
+    g.innerHTML = '';
+    if (!dias.length) { revisionDia = {}; return; }
+    var cuenta = estado.cuenta.id;
+    if (revisionDia.cuenta !== cuenta) revisionDia = { cuenta: cuenta };
+    var indice = Math.max(0, dias.findIndex(function (d) { return d.fecha === revisionDia.fecha; }));
+    var dia = dias[indice], lista = dia.pendientes;
+    var visibles = revisionDia.todos ? lista : lista.slice(0, 3);
+    var seleccion = visibles.find(function (m) { return m.id === revisionDia.id; }) || lista[0];
+    revisionDia.fecha = dia.fecha;
+    revisionDia.id = seleccion.id;
+    var cantidad = dias.reduce(function (n, d) { return n + d.pendientes.length; }, 0);
+    var panel = h('details', { open: abierto });
+    panel.appendChild(h('summary', {}, [
+      h('span', { html: ico('tag') }),
+      h('span', { text: cantidad + (cantidad === 1 ? ' compra por clasificar' : ' compras por clasificar') }),
+      h('span', { html: ico('chevron-down') })
+    ]));
+    panel.appendChild(h('p', { class: 'rev-ayuda',
+      text: 'Toca una compra y elige su categoría. El gasto ya está registrado y no se descontará de nuevo.' }));
+    var caja = h('div', { class: 'lista-ios revisar' });
+    function cambiar(destino) {
+      revisionDia = { cuenta: cuenta, fecha: destino.fecha };
+      pintarRevisar();
+      $('.rev-compra[aria-expanded="true"]', g).focus({ preventScroll: true });
+    }
+    function flecha(paso) {
+      if (dias.length === 1) return null;
+      var destino = dias[indice + paso];
+      return h('button', { type: 'button', class: 'mes-flecha', disabled: !destino,
+        'aria-label': paso > 0 ? 'Día anterior con pendientes' : 'Día siguiente con pendientes',
+        html: ico('chevron'), onclick: function () { cambiar(destino); } });
+    }
+    var parcial = estado.movimientos.length >= 300 && dia.fecha === estado.movimientos[estado.movimientos.length - 1].fecha;
+    caja.appendChild(h('div', { class: 'rev-dia' }, [
+      flecha(1),
+      h('div', { 'aria-live': 'polite' }, [
+        h('strong', { text: diaCorto(dia.fecha) }),
+        h('span', { class: 'num', text: (parcial ? 'Compras visibles ' : 'Gastaste ') + cdPesos(dia.centavos / 100) })
+      ]),
+      flecha(-1)
+    ]));
+
+    visibles.forEach(function (m, posicion) {
+      var activa = m.id === seleccion.id && !revisionDia.cerrada;
+      var medio = m.medio === 'debito' ? 'Débito' : 'Tarjeta';
+      var hora = String(m.creado || '').slice(0, 10) === m.fecha && /T(\d\d:\d\d)/.exec(m.creado);
+      var etiqueta = medio + (hora ? ' · ' + hora[1] : '');
+      var fila = h('button', { type: 'button', class: 'rev-compra', 'aria-expanded': String(activa),
+        'aria-label': etiqueta + ', ' + cdPesos(m.monto) + ', elegir categoría',
+        onclick: function () {
+          revisionDia.cerrada = activa;
+          revisionDia.id = m.id;
+          pintarRevisar();
+          $$('.rev-compra', g)[posicion].focus({ preventScroll: true });
+        }
+      }, [
+        h('span', { class: 'rev-medio', html: ico(m.medio === 'debito' ? 'wallet' : 'card') + esc(etiqueta) }),
+        h('b', { class: 'num', text: cdPesos(m.monto) }),
+        h('span', { html: ico('chevron-down') })
+      ]);
+      caja.appendChild(fila);
+      if (!activa) return;
+      var chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Categoría para ' + cdPesos(m.monto) });
+      cdLista(estado.config.categorias).forEach(function (c) {
+        chips.appendChild(h('button', { type: 'button', class: 'chip', html: ico(icoCategoria(c)) + esc(c),
+          onclick: async function () {
+            if (clasificando) return;
+            clasificando = true;
+            caja.setAttribute('aria-busy', 'true');
+            try {
+              var res = await llamar('editar', { id: m.id, mov: { tipo: 'compra', medio: m.medio,
+                monto: m.monto, fecha: m.fecha, categoria: c, descripcion: c } });
+              var enfocado = caja.contains(document.activeElement);
+              recibir(res);
+              var siguiente = $('.rev-compra[aria-expanded="true"]', g);
+              if (enfocado && cuenta === estado.cuenta.id) (siguiente || $('#grupo-recientes .grupo-link')).focus({ preventScroll: true });
+              avisar(cdPesos(m.monto) + ' en ' + c);
+            } catch (e) { avisar(e.message, 4000, 'error'); }
+            finally { clasificando = false; caja.removeAttribute('aria-busy'); }
+          }
+        }));
+      });
+      caja.appendChild(chips);
+    });
+    if (lista.length > 3) caja.appendChild(h('button', { type: 'button', class: 'rev-mas',
+      text: revisionDia.todos ? 'Ver menos' : 'Ver ' + (lista.length - 3) + ' más',
+      onclick: function () {
+        revisionDia.todos = !revisionDia.todos;
+        if (!revisionDia.todos) revisionDia.id = lista[0].id;
+        pintarRevisar();
+        $('.rev-mas', g).focus({ preventScroll: true });
+      }
+    }));
+    panel.appendChild(caja);
+    // Al abrir desde el pie de Inicio, que la barra inferior no tape las categorías.
+    var previo = !!abierto;
+    panel.addEventListener('toggle', function revelar() {
+      if (panel.open && !previo) panel.scrollIntoView({ block: 'start', behavior: sinMovimiento() ? 'auto' : 'smooth' });
+      previo = panel.open;
+    });
+    g.appendChild(panel);
   }
 
   function pintarRecientes() {
