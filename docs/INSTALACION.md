@@ -82,8 +82,11 @@ abre la app y pulsa **Ver demostración**.
 
 En la app de tu mamá:
 
-- **Otro → Corregir saldo**: lo que tiene hoy en DiDi débito.
-- **Otro → Deuda anterior**: lo que ya debe la tarjeta (si debe algo).
+- En **Cuadrar**, copia el saldo de débito y el **Saldo a la fecha** de la tarjeta. Para una
+  cuenta de solo débito basta el primer importe. Revisa el Libre previsto y confirma.
+- Si parte de la deuda inicial ya aparece en el estado de cuenta, registra primero esa parte
+  en **Cuadrar → Ajuste individual → Tarjeta** y marca que viene en el estado de cuenta.
+  Después concilia el total.
 - **Recibí dinero** cada vez que le den dinero.
 
 ## 5. Atajos y widget
@@ -119,6 +122,26 @@ En la app de tu mamá:
   solo $300.00 en Nu.»).
 - **Notificación en el iPhone**: automatización diaria de Atajos (ver ATAJOS.md, atajo 4).
 
+## Conciliar y deshacer
+
+Para activar esta pantalla actualiza juntos `Code.gs` y `Calculos.gs` en la implementación
+actual de Apps Script, como se explica abajo. Si el servidor sigue en la versión anterior,
+la aplicación conserva el ajuste individual.
+
+1. Usa **Pagué tarjeta** únicamente para un pago realizado desde débito. El saldo a la fecha
+   indica la deuda total. El importe del corte puede ser menor. Comprueba el estado de cuenta
+   si los cargos o abonos aún no aparecen. Una alerta de posible duplicado permite cancelar.
+2. Abre **Cuadrar** y escribe los importes completos, sin separador de miles. Puedes
+   añadir los rendimientos acumulados. La primera lectura es la referencia. En adelante se
+   separa el incremento del resto de la diferencia en débito. No hay conexión directa al banco.
+3. Revisa el Libre y las diferencias. Los ajustes no generan gastos ni cashback. Un cuadre
+   de tarjeta no se registra como pago del corte. El pendiente estimado se limita a la deuda total.
+   Si los datos cambiaron, cierra la pantalla, actualiza y compara de nuevo.
+4. **Cuadres recientes** muestra los últimos 15 apuntes de conciliación de la cuenta.
+   **Deshacer último** anula la última operación registrada en esa cuenta, incluso si se
+   anotó con fecha anterior. Un cuadre se anula completo. En la hoja se conserva el tipo
+   original con el prefijo `anulado/`. No edites por separado las filas agrupadas.
+
 ## Problemas comunes
 
 | Síntoma | Solución |
@@ -126,7 +149,7 @@ En la app de tu mamá:
 | "La clave no es correcta" | El enlace está incompleto o cambiaste el `token`. Vuelve a mandar el enlace. |
 | "La hoja no respondió bien" | La implementación no tiene acceso "Cualquier usuario", o falta implementar una *nueva versión* tras pegar código. |
 | Fechas raras / corte un día corrido | Zona horaria del proyecto de Apps Script (paso 1.3). |
-| Saldo de DiDi débito distinto al de la app | Falta anotar algo, o hubo una compra con débito que no se registró. Usa **Otro → Corregir saldo** con la diferencia. |
+| Saldo de DiDi débito distinto al de la app | Falta anotar algo, o hubo una compra con débito que no se registró. Anota primero los movimientos que faltan y luego usa **Cuadrar** con los saldos del banco. |
 
 
 ## Actualizar a la versión con cuentas (DiDi + Nu)

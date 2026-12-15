@@ -243,6 +243,8 @@ function doPost(e) {
         var est = estadoCompleto_();
         est.mensaje = res.mensaje; est.mov = res.mov; est.duplicado = !!res.duplicado;
         return est;
+      case 'conciliar':
+      case 'deshacer': return conciliar_(body);
       case 'editar': return editar_(body.id, body.mov || {});
       case 'borrar': return borrar_(body.id);
       case 'config': return guardarConfig_(body.valores || {}, body.cuenta, body.valores_cuenta);
@@ -300,7 +302,7 @@ function leerMovimientos_() {
     m.nuevo_periodo = m.nuevo_periodo === true || m.nuevo_periodo === 'si' || m.nuevo_periodo === 'TRUE';
     m.cuenta = String(m.cuenta || '').trim();
     return m;
-  }).filter(function (m) { return m.id; });
+  }).filter(function (m) { return m.id && !/^anulado\//.test(m.tipo); });
 }
 
 function leerCuentas_() {
@@ -338,8 +340,10 @@ function estadoCompleto_() {
   var todas = cdCalcularCuentas(movs, cfgCruda, cuentas, hoy_());
   var recientes = [];
   var salida = todas.map(function (t) {
-    cdOrdenar(t.movimientos).reverse().slice(0, 300).forEach(function (m) { m.cuenta = t.id; recientes.push(m); });
-    return { id: t.id, nombre: t.nombre, tipo: t.tipo, color: t.color, resumen: t.resumen, config: t.config };
+    cdOrdenar(t.movimientos).reverse().slice(0, 300).forEach(function (m) {
+      recientes.push(Object.assign({}, m, { cuenta: t.id }));
+    });
+    return { id: t.id, nombre: t.nombre, tipo: t.tipo, color: t.color, resumen: t.resumen, config: t.config, control: cdControl(t.movimientos, t.resumen) };
   });
   recientes = cdOrdenar(recientes).reverse();
   // resumen y config de arriba = la primera cuenta (lo que leían las versiones anteriores de la app).
@@ -454,6 +458,7 @@ function editar_(id, entrada) {
     var antes = {};
     var vals = h.getRange(fila, 1, 1, COLUMNAS.length).getValues()[0];
     COLUMNAS.forEach(function (c, i) { antes[c] = vals[i]; });
+    protegerCuadre_(antes.tipo, antes.origen);
     var mezcla = {};
     Object.keys(antes).forEach(function (k) { mezcla[k] = antes[k]; });
     Object.keys(entrada).forEach(function (k) { mezcla[k] = entrada[k]; });
@@ -479,7 +484,10 @@ function borrar_(id) {
   try {
     var fila = filaDeId_(id);
     if (fila < 0) throw new Error('No encontré ese movimiento');
-    SpreadsheetApp.getActiveSpreadsheet().getSheetByName(HOJA_MOV).deleteRow(fila);
+    var hoja = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(HOJA_MOV);
+    var filaActual = hoja.getRange(fila, 1, 1, COLUMNAS.length).getValues()[0];
+    protegerCuadre_(filaActual[2], filaActual[9]);
+    hoja.deleteRow(fila);
     return estadoCompleto_();
   } finally {
     lock.releaseLock();
@@ -669,4 +677,39 @@ function enviarCorreo_(correos, x, avisos, cfg) {
     (cfg.url_app ? '\n\nAbrir Caudal: ' + cfg.url_app : '');
   var asunto = 'Caudal: ' + avisos[0].slice(0, 80);
   MailApp.sendEmail(correos.join(','), asunto, cuerpo);
+}
+
+// Releer bajo el mismo bloqueo que usa agregar_. Todas las filas se escriben de una vez.
+function conciliar_(datos) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var calc = calcularCuenta_(datos.cuenta);
+    if (calc.cuenta.id !== datos.cuenta) throw Error('Cuenta desconocida.');
+    var control = cdControl(calc.movimientos, calc.resumen);
+    var hoja = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(HOJA_MOV);
+    if (datos.accion === 'deshacer') {
+      var grupo = cdRevisarUltimo(control, datos);
+      var inicio = filaDeId_(grupo[0].id);
+      if (inicio < 2) throw Error('No se encontró la operación.');
+      var filas = hoja.getRange(inicio, 1, grupo.length, COLUMNAS.length).getValues();
+      var tipos = grupo.map(function (m, i) {
+        if (String(filas[i][0]) !== m.id || filas[i][2] !== m.tipo) throw Error('Se movieron las filas. Revisa la hoja.');
+        return ['anulado/' + m.tipo];
+      });
+      hoja.getRange(inicio, 3, grupo.length, 1).setValues(tipos);
+    } else {
+      var plan = cdPlanCuadre(calc.resumen, control, datos);
+      if (!plan.filas.length) throw Error('Ya cuadra. No se guardó nada.');
+      var nuevas = cdFilasCuadre(plan, datos.cuenta, Utilities.getUuid(), ahora_());
+      hoja.getRange(hoja.getLastRow() + 1, 1, nuevas.length, COLUMNAS.length).setValues(nuevas.map(filaDe_));
+    }
+    SpreadsheetApp.flush();
+    return estadoCompleto_();
+  } finally { lock.releaseLock(); }
+}
+
+function protegerCuadre_(tipo, origen) {
+  if (/^anulado\//.test(tipo) || cdEsCuadre({ origen: origen }))
+    throw Error('No se puede cambiar una parte del cuadre. Abre Cuadrar para revisar los saldos.');
 }

@@ -259,7 +259,10 @@ function calcularCaudal(movs, cfgEntrada, hoy) {
 
     // Tarjeta
     if (m.fecha <= corte) deudaAlCorte += e.deuda;
-    else if (e.deuda < 0) abonosDespuesDelCorte += -e.deuda;
+    else if (e.deuda < 0 && !cdEsCuadre(m) && m.origen !== 'conciliacion') {
+      // Conciliar el saldo total no acredita un pago del estado de cuenta.
+      abonosDespuesDelCorte += -e.deuda;
+    }
     if (m.tipo === 'compra' && m.medio !== 'debito') {
       if (m.fecha > corte) comprasCicloActual += x;
       else if (m.fecha > corteAnterior) comprasCicloAnterior += x;
@@ -282,7 +285,7 @@ function calcularCaudal(movs, cfgEntrada, hoy) {
   });
 
   libre = cdRedondear(libre); debito = cdRedondear(debito); deuda = cdRedondear(deuda);
-  var porPagar = cdRedondear(Math.max(0, deudaAlCorte - abonosDespuesDelCorte));
+  var porPagar = cdRedondear(Math.max(0, Math.min(deuda, deudaAlCorte - abonosDespuesDelCorte)));
   var diasParaPagar = cdDiasEntre(hoy, limite);
   var estadoTarjeta;
   if (porPagar <= 0) estadoTarjeta = 'al_corriente';
@@ -732,10 +735,91 @@ function cdPaletaCuenta(colorMarca) {
 // Para pruebas en Node (no afecta a Apps Script ni al navegador).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    calcularCaudal: calcularCaudal, cdAvisosDelDia: cdAvisosDelDia, cdLeerMonto: cdLeerMonto, cdPesos: cdPesos,
+    cdAlertaMovimiento: cdAlertaMovimiento, calcularCaudal: calcularCaudal, cdAvisosDelDia: cdAvisosDelDia, cdLeerMonto: cdLeerMonto, cdPesos: cdPesos,
     cdUltimoCorte: cdUltimoCorte, cdLimiteDe: cdLimiteDe, cdNormalizarConfig: cdNormalizarConfig,
     cdMensajeAnotado: cdMensajeAnotado, cdPctCategoria: cdPctCategoria, cdTieneCashback: cdTieneCashback, cdResumenTexto: cdResumenTexto, cdConDia: cdConDia, CAUDAL_CONFIG: CAUDAL_CONFIG,
     cdCuentasNormalizar: cdCuentasNormalizar, cdBuscarCuenta: cdBuscarCuenta, cdConfigDeCuenta: cdConfigDeCuenta, cdCalcularCuentas: cdCalcularCuentas,
     cdTema: cdTema, cdColorTema: cdColorTema, cdHexTema: cdHexTema, cdHexARgb: cdHexARgb, cdContraste: cdContraste, cdPaletaCuenta: cdPaletaCuenta, CD_COLOR_BASE: CD_COLOR_BASE, CD_PAREJAS_CONTRASTE: CD_PAREJAS_CONTRASTE
   };
+}
+
+/* Conciliación. La hoja conserva el orden de alta incluso para compras con fecha anterior.
+ * El origen agrupa las filas de una operación y guarda la lectura acumulada en centavos.
+ * Una anulación conserva la fila original bajo el tipo anulado/<tipo>. */
+function cdEsCuadre(m) {
+  return /^cuadre\/[a-z0-9-]+\/\d*$/i.test(m.origen || '');
+}
+
+function cdControl(movs, r) {
+  var ultimo = movs[movs.length - 1] || null, lectura = null, historial = [];
+  movs.forEach(function (m) {
+    if (m.tipo !== 'ajuste') return;
+    if (!cdEsCuadre(m) && m.origen !== 'conciliacion' && !/^Cuadre de /.test(m.descripcion || '')) return;
+    var valor = cdEsCuadre(m) && m.origen.split('/')[2];
+    if (valor) lectura = Number(valor) / 100;
+    historial.push({ fecha: m.fecha, titulo: m.descripcion, monto: m.monto });
+  });
+  var grupo = !ultimo ? [] : cdEsCuadre(ultimo)
+    ? movs.filter(function (m) { return m.origen === ultimo.origen; }) : [ultimo];
+  return {
+    revision: JSON.stringify([r.hoy, r.tipo, r.saldo_debito, r.deuda_tarjeta, lectura, movs.length, grupo]),
+    ultimo: ultimo, grupo: grupo, rendimiento: lectura, historial: historial.slice(-15).reverse()
+  };
+}
+
+function cdPlanCuadre(r, control, datos) {
+  if (control.revision !== datos.revision) throw Error('Los datos cambiaron. Actualiza y revisa los saldos.');
+  function importe(n) {
+    if (!Number.isFinite(n) || n < 0 || n > 10000000 || cdRedondear(n) !== n) throw Error('Revisa los importes y los centavos.');
+    return n;
+  }
+  var debito = importe(datos.debito);
+  if (r.tipo === 'debito' && datos.deuda != null) throw Error('Esta cuenta no tiene tarjeta.');
+  var deuda = r.tipo === 'debito' ? 0 : importe(datos.deuda);
+  var lectura = datos.rendimiento == null ? null : importe(datos.rendimiento);
+  var base = lectura !== null && control.rendimiento === null;
+  var ganado = lectura === null || base ? 0 : cdRedondear(lectura - control.rendimiento);
+  if (ganado < 0) throw Error('El acumulado bajó. Revisa la cifra o deja el campo vacío.');
+  var filas = [];
+  function ajuste(medio, monto, descripcion) {
+    filas.push({ tipo: 'ajuste', medio: medio, monto: monto, descripcion: descripcion, categoria: '',
+      fecha: r.hoy, cashback: 'no', nuevo_periodo: false });
+  }
+  if (ganado) ajuste('debito', ganado, 'Rendimientos');
+  var dif = cdRedondear(debito - r.saldo_debito - ganado);
+  if (dif) ajuste('debito', dif, 'Cuadre de débito');
+  var cambio = cdRedondear(deuda - r.deuda_tarjeta);
+  if (cambio) ajuste('credito', cambio, 'Cuadre de tarjeta');
+  if (base && !filas.length) ajuste('debito', 0, 'Referencia de rendimientos');
+  return { filas: filas, lectura: lectura, base: base, libre: cdRedondear(debito - deuda) };
+}
+
+function cdFilasCuadre(plan, cuenta, uuid, creado) {
+  var origen = 'cuadre/' + uuid + '/' + (plan.lectura === null ? '' : Math.round(plan.lectura * 100));
+  return plan.filas.map(function (fila, i) {
+    return Object.assign({}, fila, { cuenta: cuenta, origen: origen, creado: creado, id: uuid + '-' + i });
+  });
+}
+
+function cdRevisarUltimo(control, datos) {
+  if (!control.ultimo || control.revision !== datos.revision) throw Error('El movimiento cambió. Actualiza antes de deshacer.');
+  return control.grupo;
+}
+
+function cdAlertaMovimiento(movs, mov, resumen) {
+  if (mov.tipo !== 'compra' && mov.tipo !== 'pago_tarjeta' && mov.tipo !== 'deposito') return '';
+  var monto = cdLeerMonto(mov.monto);
+  var otro = movs.find(function (m) {
+    return m.fecha === mov.fecha && m.monto === monto && (m.tipo === mov.tipo ||
+      (m.tipo === 'compra' && mov.tipo === 'pago_tarjeta') || (mov.tipo === 'compra' && m.tipo === 'pago_tarjeta'));
+  });
+  if (otro) return 'Ya hay ' + ({ compra: 'una compra', pago_tarjeta: 'un pago', deposito: 'un depósito' })[otro.tipo] +
+    ' de ' + cdPesos(monto) + ' ese día. ¿Es otra operación real?';
+  if (mov.tipo === 'pago_tarjeta' && (monto > resumen.saldo_debito || monto > resumen.deuda_tarjeta))
+    return 'Este pago supera el débito o la deuda registrados. ¿Se realizó el pago?';
+  if (mov.tipo === 'pago_tarjeta' && resumen.tarjeta.por_pagar === 0)
+    return 'El corte ya está cubierto. ¿Hiciste un pago adelantado desde débito?';
+  if (mov.tipo === 'compra' && /ajuste|cuadre|saldo|concili/i.test(mov.descripcion || ''))
+    return 'Parece un ajuste. Esta compra contará como gasto. ¿Fue una compra real?';
+  return '';
 }

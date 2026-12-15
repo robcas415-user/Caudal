@@ -1663,3 +1663,16 @@ body::before {
 /* Al cambiar de cuenta, el color nuevo entra con un fundido. */
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .38s; animation-timing-function: var(--ease-out); }
 @media (prefers-reduced-motion: reduce) { ::view-transition-old(root), ::view-transition-new(root) { animation: none; } }
+
+/* Comparar el saldo del banco y el de Caudal sin cambiar de pantalla. */
+.conciliar { display: grid; gap: 14px; margin-bottom: 18px; }
+.conciliar label { display: grid; grid-template-columns: minmax(0,1fr) minmax(100px,38%); align-items: center; gap: 8px; font-weight: 600; }
+.conciliar small, .conciliar p { display: block; font-size: 14px; font-weight: 400; line-height: 1.4; color: var(--text-2); margin: 4px 0 0; }
+.conciliar input { width: 100%; min-width: 0; background: var(--fill); color: var(--text); text-align: right; padding: 12px 8px; font-size: 18px; font-variant-numeric: tabular-nums; border-radius: 12px; border: 1px solid var(--stroke); }
+.conciliar input:focus { outline: 2px solid var(--mint); }
+#cuadre-previo { border-radius: 14px; padding: 14px; background: var(--mint-soft); color: var(--text); }
+#cuadre-previo strong { font-size: 17px; font-variant-numeric: tabular-nums; }
+.conciliar summary, .cn-link { padding: 10px 0; min-height: 44px; cursor: pointer; font-weight: 600; text-align: left; color: var(--mint); }
+.conciliar summary { color: var(--text); }
+.cn-link { border-top: 1px solid var(--sep); }
+#hoja-guardar:disabled { opacity: .55; }

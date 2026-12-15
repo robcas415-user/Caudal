@@ -238,3 +238,105 @@ test('colores: DiDi se queda igual; otro color cambia el tono y conserva el cont
   // El rojo de las alertas no se toca.
   assert.strictEqual(C.cdHexTema('#ea8a7e', C.cdTema('#820ad1')), '#ea8a7e');
 });
+
+function conciliarDemo() {
+  const libro = libroViejo();
+  const api = cargar(libro, codigo, HOY);
+  const cuenta = (id = 'didi') => api.get({ accion: 'estado' }).cuentas.find(c => c.id === id);
+  const enviar = (datos, c = cuenta(), accion = 'conciliar') =>
+    api.post({ accion, cuenta: c.id, revision: c.control.revision, ...datos });
+  return { libro, cuenta, enviar, api };
+}
+
+test('conciliar dos saldos es una sola operación, sin compras ni cashback, y se puede anular', () => {
+  const { cuenta, enviar, api } = conciliarDemo();
+  const c = cuenta(), nu = cuenta('nu');
+  const datos = { debito: 2000.12, deuda: 300.01, rendimiento: 80 };
+  const res = enviar(datos, c);
+  assert.ok(res.ok, res.error);
+  const r = cuenta().resumen;
+  assert.deepEqual([r.saldo_debito, r.deuda_tarjeta, r.libre], [2000.12, 300.01, 1700.11]);
+  assert.deepEqual(r.totales, c.resumen.totales);
+  assert.deepEqual(r.cashback, c.resumen.cashback);
+  assert.deepEqual(cuenta('nu'), nu);
+  assert.equal(enviar(datos, c).ok, false);
+  const id = cuenta().control.ultimo.id;
+  assert.equal(api.post({ accion: 'borrar', id }).ok, false);
+  assert.equal(api.post({ accion: 'editar', id, mov: { monto: 100 } }).ok, false);
+  const actual = cuenta();
+  assert.equal(enviar({}, actual, 'deshacer').ok, true);
+  assert.deepEqual(cuenta().resumen, c.resumen);
+  assert.equal(enviar({}, actual, 'deshacer').ok, false);
+});
+
+test('rendimientos acumulados solo aportan la diferencia y nunca se suman dos veces al saldo', () => {
+  const { cuenta, enviar } = conciliarDemo();
+  const c = cuenta('nu');
+  assert.ok(enviar({ debito: 500, rendimiento: 10 }, c).ok);
+  const r = enviar({ debito: 507, rendimiento: 13.12 }, cuenta('nu'));
+  assert.ok(r.ok, r.error);
+  assert.equal(cuenta('nu').resumen.libre, 507);
+  assert.equal(r.movimientos.filter(m => m.descripcion === 'Rendimientos').length, 1);
+  assert.equal(r.movimientos.find(m => m.descripcion === 'Rendimientos').monto, 3.12);
+  assert.equal(enviar({ debito: 507, rendimiento: 13.12 }, cuenta('nu')).ok, false);
+  assert.equal(enviar({ debito: 500, deuda: 100 }, cuenta('nu')).ok, false);
+});
+
+test('rechaza datos incompletos, cuenta desconocida y cambios concurrentes sin escribir', () => {
+  const { cuenta, enviar, api } = conciliarDemo();
+  const c = cuenta();
+  for (const datos of [{}, { debito: 20 }, { debito: null, deuda: 0 }, { debito: 10, deuda: -1 },
+    { debito: 1.555, deuda: 0 }, { cuenta: 'otra', debito: 5, deuda: 0 }, { debito: '20', deuda: 0 }]) {
+    assert.equal(enviar(datos, c).ok, false);
+  }
+  assert.deepEqual(cuenta(), c);
+  api.post({ accion: 'agregar', mov: { tipo:'deposito', monto: 50, cuenta:'didi' } });
+  assert.equal(enviar({debito: 500, deuda: 0}, c).ok, false);
+  assert.equal(enviar({}, c, 'deshacer').ok, false);
+  assert.ok(enviar({}, cuenta(), 'deshacer').ok);
+  assert.deepEqual(cuenta().resumen, c.resumen);
+});
+
+test('avisa ante el mismo importe, incluso si se intenta anotar un pago como compra', () => {
+  const movimientos = [{ tipo: 'pago_tarjeta', monto: 75, fecha: HOY }];
+  const nueva = { tipo: 'compra', monto: '75.00', fecha: HOY };
+  assert.match(C.cdAlertaMovimiento(movimientos, nueva, {}), /pago/);
+  assert.equal(C.cdAlertaMovimiento(movimientos, { ...nueva, fecha: '2026-11-19' }, {}), '');
+  assert.match(C.cdAlertaMovimiento([], { ...nueva, descripcion: 'Ajuste de saldo' }, {}), /ajuste/);
+  assert.match(C.cdAlertaMovimiento([], { ...nueva, tipo: 'pago_tarjeta' },
+    { deuda_tarjeta: 90, saldo_debito: 95, tarjeta: { por_pagar: 0 } }), /adelantado/);
+});
+
+test('un cuadre actual no registra un pago al corte ni cambia la deuda de otra cuenta', () => {
+  const { cuenta, enviar, libro, api } = conciliarDemo();
+  api.post({ accion: 'agregar', mov: { tipo: 'compra', medio: 'credito', fecha: '2026-10-24', monto: 700 } });
+  const c = cuenta();
+  assert.ok(c.resumen.tarjeta.por_pagar > 0);
+  const deuda = c.resumen.deuda_tarjeta - 10;
+  const res = enviar({debito: c.resumen.saldo_debito, deuda}, c);
+  assert.ok(res.ok, res.error);
+  assert.equal(cuenta().resumen.tarjeta.por_pagar, c.resumen.tarjeta.por_pagar);
+  assert.equal(cuenta().resumen.deuda_tarjeta, deuda);
+  assert.ok(enviar({}, cuenta(), 'deshacer').ok);
+  assert.equal(libro.getSheetByName('Movimientos').d.at(-1)[2], 'anulado/ajuste');
+  assert.deepEqual(cuenta().resumen, c.resumen);
+});
+
+test('una cuenta guardada por nombre conserva la misma revisión al conciliar', () => {
+  const { cuenta, enviar, libro } = conciliarDemo();
+  cuenta();
+  libro.getSheetByName('Movimientos').d.at(-1)[11] = 'DiDi';
+  const c = cuenta();
+  const res = enviar({ debito: 1000, deuda: 0 }, c);
+  assert.ok(res.ok, res.error);
+  assert.equal(cuenta().resumen.libre, 1000);
+});
+
+test('un cuadre a deuda inferior al corte nunca deja más pendiente que la deuda total', () => {
+  const { cuenta, enviar, api } = conciliarDemo();
+  api.post({ accion: 'agregar', mov: { tipo: 'compra', medio: 'credito', fecha: '2026-10-24', monto: 700 } });
+  const c = cuenta();
+  assert.equal(c.resumen.tarjeta.por_pagar, 400);
+  assert.ok(enviar({ debito: c.resumen.saldo_debito, deuda: 100 }, c).ok);
+  assert.equal(cuenta().resumen.tarjeta.por_pagar, 100);
+});
