@@ -5,28 +5,64 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  publicar:
+  preparar:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      artifact_id: ${{ steps.subir.outputs.artifact_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Copiar cálculos compartidos
+        run: cp apps-script/Calculos.gs web/calculos.js
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - id: subir
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: web
+
+  publicar:
+    needs: preparar
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Copiar cálculos compartidos
-        run: cp apps-script/Calculos.gs web/calculos.js
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: web
+      # La carga puede completarse antes de que el paquete aparezca en la lista.
+      - name: Verificar el paquete de esta ejecución
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.preparar.outputs.artifact_id }}
+        run: |
+          if [[ ! "$ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::La carga no devolvió un ID de paquete válido."
+            exit 1
+          fi
+          ruta="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages"
+          for espera in 0 2 4 8 16 30; do
+            sleep "$espera"
+            if id=$(gh api "$ruta" --jq '.artifacts[] | select(.expired == false and .size_in_bytes > 0) | .id') &&
+               [[ "$id" == "$ARTIFACT_ID" ]]; then
+              echo "Paquete $id disponible para Pages."
+              exit 0
+            fi
+            echo "El paquete $ARTIFACT_ID aún no se pudo verificar."
+          done
+          echo "::error::No se pudo verificar el paquete $ARTIFACT_ID. Reintenta el trabajo publicar."
+          exit 1
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
