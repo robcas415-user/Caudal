@@ -850,6 +850,8 @@
 
   function pintarRevisar() {
     var g = $('#grupo-revisar'), dias = diasPorRevisar(estado.movimientos);
+    var anterior = $('details', g);
+    var abierto = anterior && anterior.open && revisionDia.cuenta === estado.cuenta.id;
     g.hidden = !dias.length;
     g.innerHTML = '';
     if (!dias.length) { revisionDia = {}; return; }
@@ -862,10 +864,14 @@
     revisionDia.fecha = dia.fecha;
     revisionDia.id = seleccion.id;
     var cantidad = dias.reduce(function (n, d) { return n + d.pendientes.length; }, 0);
-    g.appendChild(h('div', { class: 'grupo-cabeza' }, [
-      h('h2', { class: 'grupo-titulo', text: '¿En qué fue?' }),
-      h('span', { class: 'rev-total', text: cantidad + (cantidad === 1 ? ' pendiente' : ' pendientes') })
+    var panel = h('details', { open: abierto });
+    panel.appendChild(h('summary', {}, [
+      h('span', { html: ico('tag') }),
+      h('span', { text: cantidad + (cantidad === 1 ? ' compra por clasificar' : ' compras por clasificar') }),
+      h('span', { html: ico('chevron-down') })
     ]));
+    panel.appendChild(h('p', { class: 'rev-ayuda',
+      text: 'Toca una compra y elige su categoría. El gasto ya está registrado y no se descontará de nuevo.' }));
     var caja = h('div', { class: 'lista-ios revisar' });
     function cambiar(destino) {
       revisionDia = { cuenta: cuenta, fecha: destino.fecha };
@@ -922,7 +928,7 @@
               var enfocado = caja.contains(document.activeElement);
               recibir(res);
               var siguiente = $('.rev-compra[aria-expanded="true"]', g);
-              if (enfocado && cuenta === estado.cuenta.id) (siguiente || $('.accion[data-form="compra"]')).focus({ preventScroll: true });
+              if (enfocado && cuenta === estado.cuenta.id) (siguiente || $('#grupo-recientes .grupo-link')).focus({ preventScroll: true });
               avisar(cdPesos(m.monto) + ' en ' + c);
             } catch (e) { avisar(e.message, 4000, 'error'); }
             finally { clasificando = false; caja.removeAttribute('aria-busy'); }
@@ -940,7 +946,14 @@
         $('.rev-mas', g).focus({ preventScroll: true });
       }
     }));
-    g.appendChild(caja);
+    panel.appendChild(caja);
+    // Al abrir desde el pie de Inicio, que la barra inferior no tape las categorías.
+    var previo = !!abierto;
+    panel.addEventListener('toggle', function revelar() {
+      if (panel.open && !previo) panel.scrollIntoView({ block: 'start', behavior: sinMovimiento() ? 'auto' : 'smooth' });
+      previo = panel.open;
+    });
+    g.appendChild(panel);
   }
 
   function pintarRecientes() {

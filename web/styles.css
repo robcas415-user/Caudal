@@ -456,7 +456,17 @@ b, strong { font-weight: 600; }
 
 .fila-total { background: var(--fill); }
 .fila-total .fila-valor { font-size: 18px; }
-.rev-total { color: var(--text-2); font-size: 14px; }
+#grupo-revisar details { scroll-margin-top: calc(64px + env(safe-area-inset-top)); }
+#grupo-revisar summary {
+  display: flex; align-items: center; gap: 9px; min-height: 46px; padding: 6px 5px;
+  color: var(--text-2); font-size: 15px; font-weight: 500; cursor: pointer; list-style: none;
+}
+#grupo-revisar summary::-webkit-details-marker { display: none; }
+#grupo-revisar summary .ico { display: block; width: 17px; height: 17px; color: var(--mint); }
+#grupo-revisar summary span:last-child { margin-left: auto; }
+#grupo-revisar details[open] summary span:last-child { transform: rotate(180deg); }
+#grupo-revisar summary:focus-visible { outline: 2px solid var(--mint); border-radius: 10px; }
+.rev-ayuda { margin: 0 5px 12px; color: var(--text-2); font-size: 14px; line-height: 1.45; }
 .revisar { padding: 0 16px; }
 .revisar[aria-busy] { opacity: .65; pointer-events: none; }
 .rev-dia, .rev-compra, .rev-medio { display: flex; align-items: center; }
